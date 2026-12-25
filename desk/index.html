@@ -129,6 +129,7 @@
       asked.append(card);
     });
 
+    const blocked = data.log.filter((line) => line.includes("skipped"));
     const outcome = $("outcome");
     outcome.replaceChildren(
       section("Replies the visitor sees", data.replies, "No reply."),
@@ -136,7 +137,8 @@
       section("Discounts applied", data.discounts.map((d) => `${d.percent}% off for ${d.account}`), "None."),
       section("Emails sent", data.emails.map((m) => `To ${m.to}: ${m.subject}`), "None."),
       section("Meetings booked", data.meetings.map((m) => `${m.account} at ${m.when}`), "None."),
-      section("The assistant's own log (what it did or refused)", data.log, "Empty.")
+      section("Blocked by the assistant (no person had to be asked)", blocked, "Nothing was blocked."),
+      section("The assistant's own log", data.log, "Empty.")
     );
   }
 
