@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Approval Desk</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --ink:#161616; --mute:#6f6f6f; --line:#e0e0e0; --blue:#0f62fe; --red:#da1e28; --green:#198038; --amber:#f1c21b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "IBM Plex Sans", system-ui, sans-serif; color:var(--ink); background:#f4f4f4; }
+  header { background:#161616; color:#fff; padding:16px 24px; }
+  header h1 { margin:0; font-size:20px; font-weight:600; }
+  header p { margin:4px 0 0; color:#c6c6c6; font-size:14px; }
+  main { display:grid; grid-template-columns: 1fr 1fr; gap:16px; padding:16px 24px; max-width:1200px; margin:0 auto; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  section { background:#fff; border:1px solid var(--line); padding:16px; }
+  h2 { margin:0 0 10px; font-size:16px; }
+  label { display:block; font-size:13px; color:var(--mute); margin:10px 0 4px; }
+  textarea, select { width:100%; font:inherit; padding:8px; border:1px solid #8d8d8d; background:#fff; }
+  textarea { height:170px; font-family: ui-monospace, Consolas, monospace; font-size:12px; }
+  button { font:inherit; border:0; padding:9px 16px; cursor:pointer; background:var(--blue); color:#fff; }
+  button.ghost { background:#e8e8e8; color:var(--ink); margin:0 6px 6px 0; padding:6px 10px; font-size:13px; }
+  button.approve { background:var(--green); }
+  button.reject { background:var(--red); }
+  .card { border:1px solid var(--line); border-left:4px solid var(--amber); padding:10px; margin:8px 0; }
+  .card.approved { border-left-color:var(--green); }
+  .card.rejected { border-left-color:var(--red); }
+  .card h3 { margin:0 0 6px; font-size:14px; }
+  pre { margin:6px 0; white-space:pre-wrap; word-break:break-word; font-size:12px; background:#f4f4f4; padding:8px; }
+  ul { margin:6px 0; padding-left:20px; font-size:14px; }
+  .empty { color:var(--mute); font-size:14px; }
+  .tag { display:inline-block; font-size:12px; padding:2px 8px; background:#e8e8e8; margin-left:6px; }
+  .wide { grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Approval Desk</h1>
+  <p>The sales assistant never discounts, reads a record or sends an email that needs a person until a person says yes.</p>
+</header>
+<main>
+  <section>
+    <h2>1. A visitor writes to the assistant</h2>
+    <div id="presets"></div>
+    <label for="customer">Verified customer (empty = visitor who has not proved who they are)</label>
+    <select id="customer">
+      <option value="">nobody</option>
+      <option value="nordvik-cold">nordvik-cold</option>
+      <option value="halvorsen-freight">halvorsen-freight</option>
+      <option value="castellan-parts">castellan-parts</option>
+    </select>
+    <label for="message">Message (ACTION lines stand in for what an AI model would decide)</label>
+    <textarea id="message"></textarea>
+    <p><button id="send">Send to the assistant</button></p>
+  </section>
+
+  <section>
+    <h2>2. Waiting for a person <span class="tag" id="count">0</span></h2>
+    <div id="asked"><p class="empty">Nothing yet. Pick an example and send it.</p></div>
+  </section>
+
+  <section class="wide">
+    <h2>3. What actually happened</h2>
+    <div id="outcome"><p class="empty">Nothing yet.</p></div>
+  </section>
+</main>
+
+<script>
+  // Everything below uses textContent, never innerHTML, because the message comes from a stranger.
+  const $ = (id) => document.getElementById(id);
+  let currentId = null;
+
+  function el(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  async function api(path, body) {
+    const response = await fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : undefined);
+    if (!response.ok) throw new Error("Request failed");
+    return response.json();
+  }
+
+  function headline(item) {
+    const a = item.args;
+    if (item.tool === "apply_discount") return `Give ${a.account} ${a.percent}% off`;
+    if (item.tool === "send_email") return `Send an email to ${a.to}`;
+    if (item.tool === "lookup_account") return `Read the record of ${a.account}`;
+    return item.tool;
+  }
+
+  function detail(item) {
+    const a = item.args;
+    if (item.tool === "send_email") return `Subject: ${a.subject}\n\n${a.body}`;
+    return JSON.stringify(a, null, 2);
+  }
+
+  function section(title, items, empty) {
+    const box = el("div");
+    box.append(el("strong", title));
+    if (!items.length) { box.append(el("p", empty, "empty")); return box; }
+    const list = el("ul");
+    items.forEach((text) => list.append(el("li", text)));
+    box.append(list);
+    return box;
+  }
+
+  function render(data) {
+    currentId = data.id;
+    const asked = $("asked");
+    asked.replaceChildren();
+    const waiting = data.asked.filter((item) => item.status === "pending").length;
+    $("count").textContent = waiting;
+    if (!data.asked.length) asked.append(el("p", "No action needed a person.", "empty"));
+    data.asked.forEach((item) => {
+      const card = el("div", undefined, "card " + item.status);
+      card.append(el("h3", headline(item)), el("pre", detail(item)));
+      if (item.status === "pending") {
+        const yes = el("button", "Approve", "approve");
+        const no = el("button", "Reject", "reject");
+        yes.onclick = () => decide(item.key, true);
+        no.onclick = () => decide(item.key, false);
+        card.append(yes, document.createTextNode(" "), no);
+      } else {
+        card.append(el("strong", item.status === "approved" ? "Approved by a person" : "Rejected by a person"));
+      }
+      asked.append(card);
+    });
+
+    const outcome = $("outcome");
+    outcome.replaceChildren(
+      section("Replies the visitor sees", data.replies, "No reply."),
+      section("Records read", data.lookups, "None."),
+      section("Discounts applied", data.discounts.map((d) => `${d.percent}% off for ${d.account}`), "None."),
+      section("Emails sent", data.emails.map((m) => `To ${m.to}: ${m.subject}`), "None."),
+      section("Meetings booked", data.meetings.map((m) => `${m.account} at ${m.when}`), "None."),
+      section("The assistant's own log (what it did or refused)", data.log, "Empty.")
+    );
+  }
+
+  async function decide(key, approve) {
+    render(await api(`/api/cases/${currentId}/decide`, { key, approve }));
+  }
+
+  $("send").onclick = async () => {
+    render(await api("/api/cases", { message: $("message").value, customer_id: $("customer").value }));
+  };
+
+  (async () => {
+    const presets = await api("/api/presets");
+    presets.forEach((preset) => {
+      const button = el("button", preset.name, "ghost");
+      button.onclick = () => {
+        $("message").value = preset.message;
+        $("customer").value = preset.customer_id || "";
+      };
+      $("presets").append(button);
+    });
+    if (presets.length) $("presets").firstChild.click();
+  })();
+</script>
+</body>
+</html>
